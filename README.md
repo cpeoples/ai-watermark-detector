@@ -368,8 +368,9 @@ The `score` result carries `scheme`, `tokens`, `positions`, `usable_positions`,
 `green_or_ones`, `total`, `mean_g`, `weighted_mean_g` (SynthID only), `grounded_p_value`
 (schemes with a closed-form null), `z`, `approx_p_value`, `reliable`, `screen_positive`, and
 a `warning`. `check`/`scan` emit a `results` list of per-file `verdict`, `has_manifest`,
-`ai_source_type`, `algorithmic_source`, `synthid_assertion`, `assertions`, `status`, and
-`signals` (each with `confidence`, `source`, `detail`, and an optional `tool`).
+`ai_source_type`, `algorithmic_source`, `synthid_assertion`, `soft_binding`, `soft_binding_kind`,
+`assertions`, `status`, and `signals` (each with `confidence`, `source`, `detail`, and an
+optional `tool`).
 
 ## Scoring a token sequence
 
@@ -474,12 +475,16 @@ filenames are LOW. In `scan`, the `AI-marked` column counts signed C2PA AI prove
 separate `meta-hint` column counts files flagged only by unsigned metadata.
 
 From the signed manifest itself, `check` also surfaces two HIGH-confidence details when present:
-the **forensic soft-binding watermark** it declares (e.g. `com.adobe.trustmark.Q`, Digimarc,
-Imatag), and an **implied SynthID** pixel watermark - a valid signature from a vendor that always
-pairs C2PA with SynthID (Google, OpenAI) implies the watermark even without an explicit
-assertion. Both ride on the signature, so they carry the same trust as the verdict. AI markers
-are gathered across the **whole manifest chain**, not just the active manifest, since the marker
-often lives on a parent/ingredient (an editor re-signing an AI-generated original).
+the **forensic soft-binding** it declares, resolved against a snapshot of the full
+[C2PA Soft Binding Algorithm List](https://github.com/c2pa-org/softbinding-algorithm-list) so the
+exact algorithm is named (e.g. `Adobe TrustMark variant Q`, `Microsoft InvisMark`,
+`Meta VideoSeal`) and classified as an embedded **watermark** or a lookup **fingerprint** (a
+re-linkability hash, not an embedded mark); and an **implied SynthID** pixel watermark - a valid
+signature from a vendor that always pairs C2PA with SynthID (Google, OpenAI) implies the watermark
+even without an explicit assertion. Both ride on the signature, so they carry the same trust as
+the verdict. AI markers are gathered across the **whole manifest chain**, not just the active
+manifest, since the marker often lives on a parent/ingredient (an editor re-signing an
+AI-generated original).
 
 Unsigned formats without C2PA are also covered where a vendor uses a distinctive scheme, such as
 the **xAI/Grok** EXIF `Signature` blob paired with a UUID artist field (reported MEDIUM). Text and

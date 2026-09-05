@@ -17,6 +17,7 @@
 //! embeddings (in `.txt`/source/HTML) are detected separately in `signals.rs`.
 
 use crate::signals::{self, Signal};
+use crate::softbinding::{self, SoftBindingKind};
 use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
@@ -44,31 +45,6 @@ fn algorithmic_source_meaning(code: &str) -> Option<&'static str> {
         }
         _ => None,
     }
-}
-
-/// Turn a C2PA soft-binding `alg` identifier (from the C2PA Soft Binding Algorithm List, which
-/// uses reverse-DNS names like `com.adobe.trustmark.Q`) into a readable vendor label. Known
-/// vendors are named explicitly; anything else keeps the raw identifier and notes that it is a
-/// registered algorithm, so new registry entries still read sensibly without hardcoding them.
-fn soft_binding_label(alg: &str) -> String {
-    let lower = alg.to_ascii_lowercase();
-    let vendor = if lower.contains("trustmark") {
-        "Adobe TrustMark"
-    } else if lower.contains("digimarc") {
-        "Digimarc"
-    } else if lower.contains("imatag") {
-        "IMATAG"
-    } else if lower.contains("audioseal")
-        || lower.contains("videoseal")
-        || lower.contains("pixelseal")
-    {
-        "Meta Seal"
-    } else if lower.contains("nexguard") {
-        "NAGRA NexGuard"
-    } else {
-        return format!("{alg} (C2PA-registered soft binding)");
-    };
-    format!("{vendor} ({alg})")
 }
 
 /// Inspect an actions assertion for a `c2pa.watermarked{,.bound,.unbound}` action (C2PA 2.2+),
@@ -128,10 +104,15 @@ pub struct C2paReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub algorithmic_source: Option<String>,
     pub synthid_assertion: bool,
-    /// Forensic soft-binding watermark named in the manifest (e.g. `com.adobe.trustmark.Q`,
-    /// Digimarc, Imatag). Present only when the signed manifest declares one.
+    /// Forensic soft-binding watermark or fingerprint named in the manifest, resolved against
+    /// the C2PA Soft Binding Algorithm List (e.g. `Adobe TrustMark variant Q`). Present only
+    /// when the signed manifest declares one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub soft_binding: Option<String>,
+    /// Whether the soft binding is an embedded `watermark` or a lookup `fingerprint`, when the
+    /// algorithm is in the registry. A fingerprint is a re-linkability hash, not an embedded mark.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soft_binding_kind: Option<String>,
     /// A validly signed manifest from a vendor that always pairs C2PA with a SynthID pixel
     /// watermark (Google, OpenAI), so the watermark is implied even without a SynthID assertion.
     pub implied_synthid: bool,
@@ -216,6 +197,9 @@ struct AiMarkers {
     source_type: Option<String>,
     synthid_assertion: bool,
     soft_binding: Option<String>,
+    /// Whether the soft binding is an embedded watermark or a lookup fingerprint (when the `alg`
+    /// is in the C2PA registry snapshot). `None` for unknown algorithms or watermarked actions.
+    soft_binding_kind: Option<SoftBindingKind>,
     /// An algorithmic-but-not-AI digitalSourceType (recognized for transparency; does not
     /// contribute to `is_ai`).
     algorithmic_source: Option<String>,
@@ -227,7 +211,12 @@ impl AiMarkers {
     fn merge(&mut self, other: AiMarkers) {
         self.synthid_assertion |= other.synthid_assertion;
         self.source_type = self.source_type.take().or(other.source_type);
-        self.soft_binding = self.soft_binding.take().or(other.soft_binding);
+        // Label and kind describe the same binding, so move them together rather than merging
+        // each independently (which could pair a label with a mismatched kind).
+        if self.soft_binding.is_none() {
+            self.soft_binding = other.soft_binding;
+            self.soft_binding_kind = other.soft_binding_kind;
+        }
         self.algorithmic_source = self.algorithmic_source.take().or(other.algorithmic_source);
     }
 
@@ -253,12 +242,19 @@ fn find_ai_markers(active: &Value) -> AiMarkers {
             markers.synthid_assertion = true;
         }
         if label.contains("soft-binding") {
-            markers.soft_binding = a
+            if let Some(alg) = a
                 .get("data")
                 .and_then(|d| d.get("alg"))
                 .and_then(|s| s.as_str())
-                .map(soft_binding_label)
-                .or_else(|| Some("soft-binding watermark".to_string()));
+            {
+                let sb = softbinding::resolve(alg);
+                markers.soft_binding = Some(sb.label);
+                markers.soft_binding_kind = sb.kind;
+            } else {
+                markers
+                    .soft_binding
+                    .get_or_insert_with(|| "soft-binding watermark".to_string());
+            }
         }
         // A `c2pa.watermarked.bound/unbound` action (inside an actions assertion) declares an
         // inserted watermark even when no separate soft-binding assertion names the algorithm -
@@ -333,6 +329,7 @@ pub fn check_file(path: &str, trust_anchors: Option<&str>) -> C2paReport {
         algorithmic_source: None,
         synthid_assertion: false,
         soft_binding: None,
+        soft_binding_kind: None,
         implied_synthid: false,
         provenance_conflict: false,
         assertions: Vec::new(),
@@ -439,6 +436,7 @@ pub fn check_file(path: &str, trust_anchors: Option<&str>) -> C2paReport {
     report.algorithmic_source = markers.algorithmic_source;
     report.synthid_assertion = markers.synthid_assertion;
     report.soft_binding = markers.soft_binding;
+    report.soft_binding_kind = markers.soft_binding_kind.map(|k| k.as_str().to_string());
 
     let vs = store
         .get("validation_status")
@@ -611,18 +609,23 @@ mod tests {
             ]
         });
         let markers = find_ai_markers(&manifest);
-        assert_eq!(
-            markers.soft_binding.as_deref(),
-            Some("Adobe TrustMark (com.adobe.trustmark.Q)")
-        );
+        let label = markers.soft_binding.as_deref().unwrap();
+        assert!(label.contains("Adobe TrustMark variant Q"));
+        assert_eq!(markers.soft_binding_kind, Some(SoftBindingKind::Watermark));
     }
 
     #[test]
-    fn soft_binding_label_names_known_and_unknown_vendors() {
-        assert!(soft_binding_label("com.digimarc.validate.1").starts_with("Digimarc"));
-        assert!(soft_binding_label("com.aiwatermark.audioseal.1").starts_with("Meta Seal"));
-        // Unregistered-but-well-formed ids fall back to naming themselves, not a crash.
-        assert!(soft_binding_label("io.example.newmark.1").contains("C2PA-registered"));
+    fn soft_binding_fingerprint_kind_is_surfaced() {
+        let manifest = json!({
+            "assertions": [
+                {"label": "c2pa.soft-binding", "data": {"alg": "io.iscc.v0"}}
+            ]
+        });
+        let markers = find_ai_markers(&manifest);
+        assert_eq!(
+            markers.soft_binding_kind,
+            Some(SoftBindingKind::Fingerprint)
+        );
     }
 
     #[test]
@@ -715,6 +718,7 @@ mod tests {
             algorithmic_source: None,
             synthid_assertion: false,
             soft_binding: None,
+            soft_binding_kind: None,
             implied_synthid: false,
             provenance_conflict: false,
             assertions: Vec::new(),

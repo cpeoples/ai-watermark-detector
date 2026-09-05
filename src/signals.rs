@@ -105,6 +105,9 @@ const TOOL_MARKERS: &[(&str, &str)] = &[
     ("recraft", "Recraft"),
     ("qwen", "Qwen"),
     ("seedream", "Seedream"),
+    ("huggingface", "Hugging Face"),
+    ("hugging face", "Hugging Face"),
+    ("galaxy ai", "Samsung Galaxy AI"),
 ];
 
 /// Return the canonical AI tool name if `haystack` (already lowercased by the caller) mentions

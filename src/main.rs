@@ -1,6 +1,7 @@
 mod c2pa;
 mod commits;
 mod signals;
+mod softbinding;
 
 use ai_watermark_detector::{
     parse_token_ids, render, score, Config, OutputFormat, Scheme, RELIABLE_TOKEN_FLOOR,
@@ -447,7 +448,7 @@ fn run_check(args: CheckArgs) -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         if let Some(sb) = &r.soft_binding {
-            println!("  soft-binding:    forensic watermark declared: {sb}");
+            println!("  soft-binding:    {sb}");
         }
         if r.provenance_conflict {
             println!(
