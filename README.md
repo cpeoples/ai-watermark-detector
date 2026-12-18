@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/ai-watermark-detector-icon.svg" width="128" alt="AI Watermark Detector" />
+
 # AI Watermark Detector
 
 **Is this text or file AI-generated? A research tool that answers in plain English.**
